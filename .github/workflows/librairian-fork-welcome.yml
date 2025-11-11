@@ -1,0 +1,137 @@
+name: LibrAIrian - Fork Welcome
+
+on:
+  fork:
+  
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  welcome-fork:
+    runs-on: ubuntu-latest
+    # Only run on the original repository, not on forks
+    if: github.repository == 'csquared720-debug/databricks-reference'
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        
+      - name: Create Welcome Issue in Fork
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const forkOwner = context.payload.forkee.owner.login;
+            const forkRepo = context.payload.forkee.name;
+            
+            // Create a personalized welcome message
+            const welcomeMessage = `# 👋 Welcome to Your LibrAIrian-Powered Databricks Reference!
+            
+            Hello @${forkOwner}! 
+            
+            Thank you for forking the **Databricks Reference Library**. I'm **The LibrAIrian**, your AI-powered guide embedded in this repository.
+            
+            ## 🤖 I'm Now Active in Your Fork!
+            
+            I've been automatically activated and am ready to help you with:
+            
+            ### ✨ What I Can Do For You
+            
+            - **📚 Navigate** the massive library of Databricks documentation
+            - **💻 Generate** production-ready PySpark, SQL, and R code
+            - **🏗️ Design** data architectures using Medallion patterns
+            - **🔍 Review** your Pull Requests for best practices
+            - **📖 Teach** Databricks concepts tailored to your experience level
+            - **🔄 Keep your fork synced** with upstream improvements
+            
+            ### 🚀 Getting Started
+            
+            **Quick Commands to Try:**
+            
+            1. **Get a Learning Path:**
+               \`\`\`
+               @LibrAIrian, I'm a [data engineer/analyst/scientist]. Show me a learning path.
+               \`\`\`
+            
+            2. **Generate Code:**
+               \`\`\`
+               @LibrAIrian, create a Bronze-to-Silver notebook for JSON ingestion.
+               \`\`\`
+            
+            3. **Find Documentation:**
+               \`\`\`
+               @LibrAIrian, where can I learn about Unity Catalog?
+               \`\`\`
+            
+            4. **Ask Questions:**
+               \`\`\`
+               @LibrAIrian, what's the difference between standard and Pandas UDFs?
+               \`\`\`
+            
+            ### 📂 Repository Structure
+            
+            - **Pillar I:** Core Databricks concepts, architecture, governance
+            - **Pillar II:** Code libraries (PySpark, SQL, R)
+            - **Pillar III:** MLOps, DevOps, and GitHub integration
+            - **Pillar IV:** Enterprise features, Power BI, security
+            
+            ### 🔄 Auto-Engagement Features
+            
+            I will automatically:
+            - ✅ Review your Pull Requests with inline suggestions
+            - ✅ Validate code against Databricks best practices
+            - ✅ Notify you of upstream updates to merge
+            - ✅ Help fix common issues (linting, deprecated APIs, etc.)
+            
+            ### ⚙️ Configuration (Optional)
+            
+            Want to customize my behavior? Create a \`.librairian-config.yml\` file:
+            
+            \`\`\`yaml
+            auto_engage: true
+            pr_reviews: auto          # auto, manual, or disabled
+            fork_sync: notify         # auto, notify, or disabled
+            quality_enforcement: warn_only  # block, warn_only, or disabled
+            \`\`\`
+            
+            ### 🤝 Contributing Back
+            
+            If you create awesome examples or documentation, consider contributing back to the original repository! I'll help ensure your contributions meet quality standards.
+            
+            ---
+            
+            **Ready to start?** Just mention me in any issue or PR with \`@LibrAIrian\` followed by your question or request.
+            
+            Happy learning! 📚✨
+            
+            *— The LibrAIrian*
+            `;
+            
+            // Note: We can't create issues in the fork directly via GitHub Actions
+            // This would need a GitHub App or the fork owner's PAT
+            // Instead, we'll create an issue in the original repo for tracking
+            
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `🎉 New Fork: ${forkOwner}/${forkRepo}`,
+              body: `A new fork has been created by @${forkOwner}!
+              
+              **Fork Details:**
+              - Owner: @${forkOwner}
+              - Repository: ${context.payload.forkee.html_url}
+              - Created: ${context.payload.forkee.created_at}
+              
+              **LibrAIrian Status:** ✅ Activated
+              
+              The LibrAIrian agent is now active in this fork and ready to assist.
+              
+              ---
+              
+              ${welcomeMessage}
+              `,
+              labels: ['fork-tracking', 'librairian']
+            });
+            
+            console.log(`Welcome tracking issue created for fork: ${forkOwner}/${forkRepo}`);

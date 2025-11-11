@@ -1,0 +1,50 @@
+# LibrAIrian Configuration
+# Place this file in the root of your fork to customize LibrAIrian's behavior
+
+# Auto-engagement: Should LibrAIrian automatically engage in issues and PRs?
+auto_engage: true
+
+# PR Reviews: How should LibrAIrian review your pull requests?
+# Options:
+#   - auto: Automatically review all PRs with inline comments
+#   - manual: Only review when explicitly mentioned with @LibrAIrian
+#   - disabled: Don't review PRs automatically
+pr_reviews: auto
+
+# Fork Sync: How should LibrAIrian handle upstream updates?
+# Options:
+#   - auto: Automatically create PRs to sync critical updates
+#   - notify: Create issues to notify about updates (you sync manually)
+#   - disabled: Don't monitor for upstream changes
+fork_sync: notify
+
+# Quality Enforcement: How strict should quality checks be?
+# Options:
+#   - block: Block PR merges if quality issues are found
+#   - warn_only: Show warnings but don't block merges
+#   - disabled: Don't run quality checks
+quality_enforcement: warn_only
+
+# Custom Review Focus Areas
+# Uncomment and customize the areas you want LibrAIrian to focus on
+review_focus:
+  - databricks_best_practices
+  - pyspark_performance
+  - sql_optimization
+  - documentation_quality
+  - code_style
+  # - security_checks
+  # - test_coverage
+
+# Notification Preferences
+notifications:
+  fork_welcome: true
+  critical_updates: true
+  weekly_summary: false
+
+# Learning Mode: Should LibrAIrian propose additions to the repository?
+learning_mode:
+  enabled: true
+  propose_new_content: true
+  auto_fix_minor_issues: true
+  suggest_improvements: true

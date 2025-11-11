@@ -1,0 +1,273 @@
+name: LibrAIrian - PR Auto Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
+      - develop
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  librairian-review:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          
+      - name: Checkout PR Branch
+        run: |
+          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr-branch
+          git checkout pr-branch
+          
+      - name: Check LibrAIrian Config
+        id: config
+        run: |
+          if [ -f ".librairian-config.yml" ]; then
+            echo "config_exists=true" >> $GITHUB_OUTPUT
+            cat .librairian-config.yml
+          else
+            echo "config_exists=false" >> $GITHUB_OUTPUT
+            echo "pr_reviews=auto" >> $GITHUB_OUTPUT
+            echo "quality_enforcement=warn_only" >> $GITHUB_OUTPUT
+          fi
+          
+      - name: Get Changed Files
+        id: changed-files
+        uses: tj-actions/changed-files@v44
+        with:
+          files: |
+            **/*.py
+            **/*.sql
+            **/*.md
+            **/*.yml
+            **/*.yaml
+            
+      - name: LibrAIrian PR Review
+        uses: actions/github-script@v7
+        if: steps.config.outputs.pr_reviews != 'disabled'
+        env:
+          CHANGED_FILES: ${{ steps.changed-files.outputs.all_changed_files }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const prNumber = context.payload.pull_request.number;
+            const prAuthor = context.payload.pull_request.user.login;
+            const prTitle = context.payload.pull_request.title;
+            const prDescription = context.payload.pull_request.body || '';
+            const repoOwner = 'csquared720-debug';
+            const isOwnerPR = prAuthor === repoOwner;
+            
+            // LibrAIrian review logic
+            const changedFiles = process.env.CHANGED_FILES.split(' ');
+            
+            let qualityIssues = [];
+            let positives = [];
+            let concerns = [];
+            let recommendation = 'APPROVE'; // APPROVE, REVIEW_CAREFULLY, or REJECT
+            let approvalStatus = 'COMMENT'; // Always COMMENT - never block
+            
+            // Analyze changed files
+            let hasPython = false, hasSQL = false, hasMarkdown = false;
+            let hasTests = false, hasDeprecated = false;
+            
+            for (const file of changedFiles) {
+              // Documentation changes
+              if (file.endsWith('.md')) {
+                hasMarkdown = true;
+                positives.push(`📚 Documentation update in \`${file}\``);
+              }
+              
+              // Python/PySpark changes
+              if (file.endsWith('.py')) {
+                hasPython = true;
+                
+                // Check if it's a test file
+                if (file.includes('test_') || file.includes('_test.py')) {
+                  hasTests = true;
+                  positives.push(`✅ Test file included: \`${file}\``);
+                }
+                
+                qualityIssues.push({
+                  file: file,
+                  type: 'code',
+                  severity: 'medium',
+                  checklist: [
+                    'Follows PySpark best practices (lazy evaluation, caching)',
+                    'Includes proper error handling (try/except blocks)',
+                    'Has docstrings and inline comments',
+                    'Uses type hints where appropriate',
+                    'Avoids deprecated APIs (sqlContext, sc.parallelize)',
+                    'Performance optimized (broadcast joins, partitioning)'
+                  ]
+                });
+              }
+              
+              // SQL changes
+              if (file.endsWith('.sql')) {
+                hasSQL = true;
+                qualityIssues.push({
+                  file: file,
+                  type: 'sql',
+                  severity: 'medium',
+                  checklist: [
+                    'Uses Delta Lake DML properly (MERGE, UPDATE, DELETE)',
+                    'Includes Z-ORDER or partition optimization hints',
+                    'Has data quality validations',
+                    'Follows naming conventions',
+                    'Includes comments explaining complex logic'
+                  ]
+                });
+              }
+              
+              // Check for sensitive or critical files
+              if (file.includes('config') || file.includes('.yml') || file.includes('.yaml')) {
+                concerns.push(`⚠️ Configuration file modified: \`${file}\` - verify settings carefully`);
+              }
+              
+              if (file.includes('pillar_i') || file.includes('pillar_ii')) {
+                positives.push(`📖 Core documentation enhanced in \`${file}\``);
+              }
+            }
+            
+            // Build recommendation based on analysis
+            let score = 0;
+            
+            // Positive indicators
+            if (hasTests) score += 2;
+            if (hasMarkdown && !hasPython && !hasSQL) score += 1; // Doc-only changes are safer
+            if (positives.length > concerns.length) score += 1;
+            
+            // Negative indicators
+            if (concerns.length > 2) score -= 2;
+            if (hasPython && !hasTests) score -= 1;
+            if (qualityIssues.length > 5) score -= 1;
+            
+            // Determine recommendation
+            if (score >= 2) {
+              recommendation = 'APPROVE';
+            } else if (score >= 0) {
+              recommendation = 'REVIEW_CAREFULLY';
+            } else {
+              recommendation = 'REQUEST_CHANGES';
+            }
+            
+            // Create review comment - ADVISORY ONLY
+            let reviewBody = `## 🤖 LibrAIrian Advisory Review\n\n`;
+            
+            if (isOwnerPR) {
+              reviewBody += `✅ **Owner PR** (@${repoOwner})\n\n`;
+              reviewBody += `This is your PR - auto-approved! I'm here if you need any assistance.\n\n`;
+            } else {
+              reviewBody += `👋 Hi @${prAuthor}! I've analyzed your PR and prepared this advisory review for @${repoOwner}.\n\n`;
+              
+              // Show recommendation prominently
+              reviewBody += `### 🎯 LibrAIrian Recommendation\n\n`;
+              
+              if (recommendation === 'APPROVE') {
+                reviewBody += `✅ **RECOMMEND APPROVAL**\n\n`;
+                reviewBody += `This PR looks good! I found ${positives.length} positive indicator(s) and ${concerns.length} concern(s).\n\n`;
+              } else if (recommendation === 'REVIEW_CAREFULLY') {
+                reviewBody += `⚠️ **RECOMMEND CAREFUL REVIEW**\n\n`;
+                reviewBody += `This PR has both strengths and areas that need attention. I suggest reviewing the details below before merging.\n\n`;
+              } else {
+                reviewBody += `� **RECOMMEND REQUESTING CHANGES**\n\n`;
+                reviewBody += `This PR has several concerns that should be addressed before merging. See details below.\n\n`;
+              }
+              
+              // Show positives
+              if (positives.length > 0) {
+                reviewBody += `### ✅ Positive Indicators\n\n`;
+                positives.forEach(positive => {
+                  reviewBody += `- ${positive}\n`;
+                });
+                reviewBody += `\n`;
+              }
+              
+              // Show concerns
+              if (concerns.length > 0) {
+                reviewBody += `### ⚠️ Concerns to Address\n\n`;
+                concerns.forEach(concern => {
+                  reviewBody += `- ${concern}\n`;
+                });
+                reviewBody += `\n`;
+              }
+              
+              // Show quality checklist
+              if (qualityIssues.length > 0) {
+                reviewBody += `### 📋 Quality Review Checklist\n\n`;
+                reviewBody += `@${repoOwner}, please verify the following before merging:\n\n`;
+                
+                qualityIssues.forEach((issue, idx) => {
+                  reviewBody += `**${idx + 1}. \`${issue.file}\`** (${issue.type}, severity: ${issue.severity})\n\n`;
+                  issue.checklist.forEach(item => {
+                    reviewBody += `- [ ] ${item}\n`;
+                  });
+                  reviewBody += `\n`;
+                });
+              }
+              
+              // Summary for owner
+              reviewBody += `### 📊 Summary for @${repoOwner}\n\n`;
+              reviewBody += `- **Files changed:** ${changedFiles.length}\n`;
+              reviewBody += `- **Positives:** ${positives.length}\n`;
+              reviewBody += `- **Concerns:** ${concerns.length}\n`;
+              reviewBody += `- **Recommendation:** ${recommendation.replace('_', ' ')}\n\n`;
+              
+              reviewBody += `**Decision:** This is an advisory review only. You have full authority to merge or request changes.\n\n`;
+              
+              // Help section
+              reviewBody += `### � Questions for @${prAuthor}?\n\n`;
+              reviewBody += `@${repoOwner}, you can ask me to:\n`;
+              reviewBody += `- \`@LibrAIrian, explain the concern about [file]\`\n`;
+              reviewBody += `- \`@LibrAIrian, show me a better approach for [code]\`\n`;
+              reviewBody += `- \`@LibrAIrian, is this following Databricks best practices?\`\n\n`;
+            }
+            
+            reviewBody += `---\n`;
+            reviewBody += `*Advisory review by The LibrAIrian • Owner (@${repoOwner}) has final decision authority*\n`;
+            reviewBody += `*Mode: Advisory Only - No Auto-Block • [Configure](.github/LibrAIrian.agent.md)*`;
+            
+            // Submit the review as COMMENT only (never blocks)
+            await github.rest.pulls.createReview({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+              body: reviewBody,
+              event: 'COMMENT'  // Always COMMENT - never APPROVE or REQUEST_CHANGES
+            });
+            
+            console.log(`LibrAIrian advisory review posted for PR #${prNumber} - Recommendation: ${recommendation}`);
+            
+      - name: Add PR Labels
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const prNumber = context.payload.pull_request.number;
+            const changedFiles = process.env.CHANGED_FILES.split(' ');
+            
+            const labels = ['librairian-reviewed'];
+            
+            // Add labels based on changed files
+            if (changedFiles.some(f => f.endsWith('.py'))) labels.push('python');
+            if (changedFiles.some(f => f.endsWith('.sql'))) labels.push('sql');
+            if (changedFiles.some(f => f.endsWith('.md'))) labels.push('documentation');
+            if (changedFiles.some(f => f.includes('pillar_i'))) labels.push('pillar-i');
+            if (changedFiles.some(f => f.includes('pillar_ii'))) labels.push('pillar-ii');
+            if (changedFiles.some(f => f.includes('pillar_iii'))) labels.push('pillar-iii');
+            if (changedFiles.some(f => f.includes('pillar_iv'))) labels.push('pillar-iv');
+            
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              labels: labels
+            });
