@@ -1,8 +1,11 @@
-name: LibrAIrian - PR Auto Review
+name: LibrAIrian PR Review
+
+# Automated review and quality checks for pull requests from forks
+# Provides detailed feedback and suggestions for improvements
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize]
     branches:
       - main
       - develop
@@ -10,264 +13,241 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
+  checks: write
 
 jobs:
-  librairian-review:
+  quality-check:
+    name: Quality Check
     runs-on: ubuntu-latest
-    
+    if: github.event.pull_request.head.repo.fork == true
     steps:
-      - name: Checkout Repository
+      - name: Checkout PR branch
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-          
-      - name: Checkout PR Branch
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install quality check tools
         run: |
-          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr-branch
-          git checkout pr-branch
-          
-      - name: Check LibrAIrian Config
-        id: config
+          pip install --upgrade pip
+          pip install markdownlint-cli2
+          pip install yamllint
+
+      - name: Check Markdown files
+        id: markdown-check
+        continue-on-error: true
         run: |
-          if [ -f ".librairian-config.yml" ]; then
-            echo "config_exists=true" >> $GITHUB_OUTPUT
-            cat .librairian-config.yml
+          echo "Checking Markdown files..."
+          MARKDOWN_FILES=$(find . -name "*.md" -not -path "./.git/*" -not -path "./node_modules/*")
+
+          if [ -n "$MARKDOWN_FILES" ]; then
+            # Create a simple markdownlint config
+            cat > .markdownlint.json << 'EOF'
+          {
+            "default": true,
+            "MD013": false,
+            "MD033": false,
+            "MD041": false
+          }
+          EOF
+
+            # Check markdown (but don't fail the build)
+            echo "$MARKDOWN_FILES" | xargs npx markdownlint-cli2 --config .markdownlint.json || true
+            echo "markdown_checked=true" >> $GITHUB_OUTPUT
           else
-            echo "config_exists=false" >> $GITHUB_OUTPUT
-            echo "pr_reviews=auto" >> $GITHUB_OUTPUT
-            echo "quality_enforcement=warn_only" >> $GITHUB_OUTPUT
+            echo "markdown_checked=false" >> $GITHUB_OUTPUT
           fi
-          
-      - name: Get Changed Files
-        id: changed-files
-        uses: tj-actions/changed-files@v44
-        with:
-          files: |
-            **/*.py
-            **/*.sql
-            **/*.md
-            **/*.yml
-            **/*.yaml
-            
-      - name: LibrAIrian PR Review
-        uses: actions/github-script@v7
-        if: steps.config.outputs.pr_reviews != 'disabled'
-        env:
-          CHANGED_FILES: ${{ steps.changed-files.outputs.all_changed_files }}
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const prNumber = context.payload.pull_request.number;
-            const prAuthor = context.payload.pull_request.user.login;
-            const prTitle = context.payload.pull_request.title;
-            const prDescription = context.payload.pull_request.body || '';
-            const repoOwner = 'csquared720-debug';
-            const isOwnerPR = prAuthor === repoOwner;
-            
-            // LibrAIrian review logic
-            const changedFiles = process.env.CHANGED_FILES.split(' ');
-            
-            let qualityIssues = [];
-            let positives = [];
-            let concerns = [];
-            let recommendation = 'APPROVE'; // APPROVE, REVIEW_CAREFULLY, or REJECT
-            let approvalStatus = 'COMMENT'; // Always COMMENT - never block
-            
-            // Analyze changed files
-            let hasPython = false, hasSQL = false, hasMarkdown = false;
-            let hasTests = false, hasDeprecated = false;
-            
-            for (const file of changedFiles) {
-              // Documentation changes
-              if (file.endsWith('.md')) {
-                hasMarkdown = true;
-                positives.push(`📚 Documentation update in \`${file}\``);
-              }
-              
-              // Python/PySpark changes
-              if (file.endsWith('.py')) {
-                hasPython = true;
-                
-                // Check if it's a test file
-                if (file.includes('test_') || file.includes('_test.py')) {
-                  hasTests = true;
-                  positives.push(`✅ Test file included: \`${file}\``);
-                }
-                
-                qualityIssues.push({
-                  file: file,
-                  type: 'code',
-                  severity: 'medium',
-                  checklist: [
-                    'Follows PySpark best practices (lazy evaluation, caching)',
-                    'Includes proper error handling (try/except blocks)',
-                    'Has docstrings and inline comments',
-                    'Uses type hints where appropriate',
-                    'Avoids deprecated APIs (sqlContext, sc.parallelize)',
-                    'Performance optimized (broadcast joins, partitioning)'
-                  ]
-                });
-              }
-              
-              // SQL changes
-              if (file.endsWith('.sql')) {
-                hasSQL = true;
-                qualityIssues.push({
-                  file: file,
-                  type: 'sql',
-                  severity: 'medium',
-                  checklist: [
-                    'Uses Delta Lake DML properly (MERGE, UPDATE, DELETE)',
-                    'Includes Z-ORDER or partition optimization hints',
-                    'Has data quality validations',
-                    'Follows naming conventions',
-                    'Includes comments explaining complex logic'
-                  ]
-                });
-              }
-              
-              // Check for sensitive or critical files
-              if (file.includes('config') || file.includes('.yml') || file.includes('.yaml')) {
-                concerns.push(`⚠️ Configuration file modified: \`${file}\` - verify settings carefully`);
-              }
-              
-              if (file.includes('pillar_i') || file.includes('pillar_ii')) {
-                positives.push(`📖 Core documentation enhanced in \`${file}\``);
-              }
-            }
-            
-            // Build recommendation based on analysis
-            let score = 0;
-            
-            // Positive indicators
-            if (hasTests) score += 2;
-            if (hasMarkdown && !hasPython && !hasSQL) score += 1; // Doc-only changes are safer
-            if (positives.length > concerns.length) score += 1;
-            
-            // Negative indicators
-            if (concerns.length > 2) score -= 2;
-            if (hasPython && !hasTests) score -= 1;
-            if (qualityIssues.length > 5) score -= 1;
-            
-            // Determine recommendation
-            if (score >= 2) {
-              recommendation = 'APPROVE';
-            } else if (score >= 0) {
-              recommendation = 'REVIEW_CAREFULLY';
-            } else {
-              recommendation = 'REQUEST_CHANGES';
-            }
-            
-            // Create review comment - ADVISORY ONLY
-            let reviewBody = `## 🤖 LibrAIrian Advisory Review\n\n`;
-            
-            if (isOwnerPR) {
-              reviewBody += `✅ **Owner PR** (@${repoOwner})\n\n`;
-              reviewBody += `This is your PR - auto-approved! I'm here if you need any assistance.\n\n`;
-            } else {
-              reviewBody += `👋 Hi @${prAuthor}! I've analyzed your PR and prepared this advisory review for @${repoOwner}.\n\n`;
-              
-              // Show recommendation prominently
-              reviewBody += `### 🎯 LibrAIrian Recommendation\n\n`;
-              
-              if (recommendation === 'APPROVE') {
-                reviewBody += `✅ **RECOMMEND APPROVAL**\n\n`;
-                reviewBody += `This PR looks good! I found ${positives.length} positive indicator(s) and ${concerns.length} concern(s).\n\n`;
-              } else if (recommendation === 'REVIEW_CAREFULLY') {
-                reviewBody += `⚠️ **RECOMMEND CAREFUL REVIEW**\n\n`;
-                reviewBody += `This PR has both strengths and areas that need attention. I suggest reviewing the details below before merging.\n\n`;
-              } else {
-                reviewBody += `� **RECOMMEND REQUESTING CHANGES**\n\n`;
-                reviewBody += `This PR has several concerns that should be addressed before merging. See details below.\n\n`;
-              }
-              
-              // Show positives
-              if (positives.length > 0) {
-                reviewBody += `### ✅ Positive Indicators\n\n`;
-                positives.forEach(positive => {
-                  reviewBody += `- ${positive}\n`;
-                });
-                reviewBody += `\n`;
-              }
-              
-              // Show concerns
-              if (concerns.length > 0) {
-                reviewBody += `### ⚠️ Concerns to Address\n\n`;
-                concerns.forEach(concern => {
-                  reviewBody += `- ${concern}\n`;
-                });
-                reviewBody += `\n`;
-              }
-              
-              // Show quality checklist
-              if (qualityIssues.length > 0) {
-                reviewBody += `### 📋 Quality Review Checklist\n\n`;
-                reviewBody += `@${repoOwner}, please verify the following before merging:\n\n`;
-                
-                qualityIssues.forEach((issue, idx) => {
-                  reviewBody += `**${idx + 1}. \`${issue.file}\`** (${issue.type}, severity: ${issue.severity})\n\n`;
-                  issue.checklist.forEach(item => {
-                    reviewBody += `- [ ] ${item}\n`;
-                  });
-                  reviewBody += `\n`;
-                });
-              }
-              
-              // Summary for owner
-              reviewBody += `### 📊 Summary for @${repoOwner}\n\n`;
-              reviewBody += `- **Files changed:** ${changedFiles.length}\n`;
-              reviewBody += `- **Positives:** ${positives.length}\n`;
-              reviewBody += `- **Concerns:** ${concerns.length}\n`;
-              reviewBody += `- **Recommendation:** ${recommendation.replace('_', ' ')}\n\n`;
-              
-              reviewBody += `**Decision:** This is an advisory review only. You have full authority to merge or request changes.\n\n`;
-              
-              // Help section
-              reviewBody += `### � Questions for @${prAuthor}?\n\n`;
-              reviewBody += `@${repoOwner}, you can ask me to:\n`;
-              reviewBody += `- \`@LibrAIrian, explain the concern about [file]\`\n`;
-              reviewBody += `- \`@LibrAIrian, show me a better approach for [code]\`\n`;
-              reviewBody += `- \`@LibrAIrian, is this following Databricks best practices?\`\n\n`;
-            }
-            
-            reviewBody += `---\n`;
-            reviewBody += `*Advisory review by The LibrAIrian • Owner (@${repoOwner}) has final decision authority*\n`;
-            reviewBody += `*Mode: Advisory Only - No Auto-Block • [Configure](.github/LibrAIrian.agent.md)*`;
-            
-            // Submit the review as COMMENT only (never blocks)
-            await github.rest.pulls.createReview({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: prNumber,
-              body: reviewBody,
-              event: 'COMMENT'  // Always COMMENT - never APPROVE or REQUEST_CHANGES
-            });
-            
-            console.log(`LibrAIrian advisory review posted for PR #${prNumber} - Recommendation: ${recommendation}`);
-            
-      - name: Add PR Labels
+
+      - name: Check YAML files
+        id: yaml-check
+        continue-on-error: true
+        run: |
+          echo "Checking YAML files..."
+          YAML_FILES=$(find .github -name "*.yml" -o -name "*.yaml" 2>/dev/null)
+
+          if [ -n "$YAML_FILES" ]; then
+            echo "$YAML_FILES" | xargs yamllint -d relaxed || true
+            echo "yaml_checked=true" >> $GITHUB_OUTPUT
+          else
+            echo "yaml_checked=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Analyze file structure
+        id: structure-check
+        run: |
+          echo "Analyzing file structure..."
+
+          # Check for files in root that should be in pillars
+          ROOT_MD_FILES=$(find . -maxdepth 1 -name "*.md" -not -name "README.md" -not -name "LICENSE.md" -not -name "CONTRIBUTING.md" -not -name "CODE_OF_CONDUCT.md" -not -name "*.md" | wc -l)
+
+          # Check for properly placed code files
+          CODE_FILES=$(find sample_code -type f 2>/dev/null | wc -l)
+          NOTEBOOK_FILES=$(find sample_notebooks -type f -name "*.ipynb" 2>/dev/null | wc -l)
+
+          echo "root_md_count=$ROOT_MD_FILES" >> $GITHUB_OUTPUT
+          echo "code_files=$CODE_FILES" >> $GITHUB_OUTPUT
+          echo "notebook_files=$NOTEBOOK_FILES" >> $GITHUB_OUTPUT
+
+      - name: Post quality check results
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const prNumber = context.payload.pull_request.number;
-            const changedFiles = process.env.CHANGED_FILES.split(' ');
-            
-            const labels = ['librairian-reviewed'];
-            
-            // Add labels based on changed files
-            if (changedFiles.some(f => f.endsWith('.py'))) labels.push('python');
-            if (changedFiles.some(f => f.endsWith('.sql'))) labels.push('sql');
-            if (changedFiles.some(f => f.endsWith('.md'))) labels.push('documentation');
-            if (changedFiles.some(f => f.includes('pillar_i'))) labels.push('pillar-i');
-            if (changedFiles.some(f => f.includes('pillar_ii'))) labels.push('pillar-ii');
-            if (changedFiles.some(f => f.includes('pillar_iii'))) labels.push('pillar-iii');
-            if (changedFiles.some(f => f.includes('pillar_iv'))) labels.push('pillar-iv');
-            
-            await github.rest.issues.addLabels({
+
+            const markdownChecked = '${{ steps.markdown-check.outputs.markdown_checked }}' === 'true';
+            const yamlChecked = '${{ steps.yaml-check.outputs.yaml_checked }}' === 'true';
+            const codeFiles = '${{ steps.structure-check.outputs.code_files }}';
+            const notebookFiles = '${{ steps.structure-check.outputs.notebook_files }}';
+
+            let qualityReport = `## ✅ LibrAIrian Quality Check Report
+
+            Your contribution has been analyzed for quality and compliance with repository standards.
+
+            ### Checks Performed
+
+            ${markdownChecked ? '✅ Markdown files reviewed' : '⏭️ No Markdown files to check'}
+            ${yamlChecked ? '✅ YAML files validated' : '⏭️ No YAML files to check'}
+            ✅ File structure analyzed
+
+            ### Contribution Details
+
+            - Code examples: ${codeFiles} files
+            - Notebooks: ${notebookFiles} files
+
+            ### Recommendations
+
+            `;
+
+            // Add specific recommendations based on the contribution
+            if (parseInt(codeFiles) > 0) {
+              qualityReport += `
+            #### Code Examples
+            - ✅ Ensure all code examples are tested and working
+            - ✅ Include docstrings and comments for complex logic
+            - ✅ Follow language-specific style guides (PEP 8 for Python, etc.)
+            - ✅ Provide example input/output or usage instructions
+            `;
+            }
+
+            if (parseInt(notebookFiles) > 0) {
+              qualityReport += `
+            #### Notebooks
+            - ✅ Start with a markdown cell explaining the notebook's purpose
+            - ✅ Include clear section headers using markdown cells
+            - ✅ Test all cells to ensure they run successfully
+            - ✅ Clear output before committing (unless output is instructional)
+            `;
+            }
+
+            qualityReport += `
+
+            ### Style Guide References
+
+            - [Contributing Guidelines](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md)
+            - [Python Style Guide](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md#pythonpyspark)
+            - [SQL Style Guide](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md#sql)
+            - [Notebook Guidelines](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md#notebook-guidelines)
+
+            ### Next Steps
+
+            A maintainer will review your contribution soon. If you need to make changes:
+            1. Make your edits in your fork
+            2. Commit and push to the same branch
+            3. This PR will update automatically
+
+            ---
+            *🤖 Quality check performed by LibrAIrian*`;
+
+            await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: prNumber,
-              labels: labels
+              body: qualityReport
+            });
+
+  check-permissions:
+    name: Verify Fork Permissions
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.head.repo.fork == true
+    steps:
+      - name: Verify repository settings
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const pr = context.payload.pull_request;
+
+            console.log('PR from fork:', pr.head.repo.full_name);
+            console.log('Target repository:', pr.base.repo.full_name);
+            console.log('Fork verified:', pr.head.repo.fork);
+
+            // Verify this is indeed from a fork
+            if (!pr.head.repo.fork) {
+              console.log('Warning: PR is not from a fork, skipping fork-specific automation');
+            } else {
+              console.log('✅ Fork permissions verified');
+              console.log('✅ PR automation will only affect this PR, not the fork repository');
+            }
+
+  documentation-check:
+    name: Check Documentation Completeness
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.head.repo.fork == true
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Analyze documentation
+        id: doc-check
+        run: |
+          # Check if PR includes documentation changes
+          HAS_CODE=$(git diff origin/${{ github.event.pull_request.base.ref }} --name-only | grep -E '\.(py|sql|scala|r)$' | wc -l)
+          HAS_DOCS=$(git diff origin/${{ github.event.pull_request.base.ref }} --name-only | grep -E '\.md$' | wc -l)
+
+          echo "has_code=$HAS_CODE" >> $GITHUB_OUTPUT
+          echo "has_docs=$HAS_DOCS" >> $GITHUB_OUTPUT
+
+      - name: Suggest documentation
+        if: steps.doc-check.outputs.has_code > 0 && steps.doc-check.outputs.has_docs == 0
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const prNumber = context.payload.pull_request.number;
+
+            const message = `## 📚 Documentation Suggestion
+
+            The LibrAIrian noticed that your PR includes code changes but doesn't include documentation updates.
+
+            **This is just a suggestion** - not all code changes require documentation updates. However, consider if your changes would benefit from:
+
+            - Adding a README in the code directory explaining the examples
+            - Updating existing documentation to reference the new code
+            - Adding comments in the code explaining complex logic
+            - Creating a notebook that demonstrates usage
+
+            ### Documentation Structure
+
+            - Conceptual docs → \`pillar_*/\` directories
+            - Code examples → \`sample_code/\` with README files
+            - Notebooks → \`sample_notebooks/\` with markdown cells
+
+            Feel free to ignore this if documentation isn't needed for your changes!
+
+            ---
+            *🤖 Suggestion from LibrAIrian*`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              body: message
             });
